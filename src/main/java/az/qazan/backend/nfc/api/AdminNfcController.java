@@ -1,5 +1,7 @@
 package az.qazan.backend.nfc.api;
 
+import az.qazan.backend.nfc.api.dto.NfcIdentifyRequest;
+import az.qazan.backend.nfc.api.dto.NfcAssignRequest;
 import az.qazan.backend.admin.application.AdminAuditService;
 import az.qazan.backend.common.security.AppUserPrincipal;
 import az.qazan.backend.common.security.CurrentUser;
@@ -84,6 +86,22 @@ public class AdminNfcController {
     public NfcTagResponse update(@PathVariable UUID id,
                                  @Valid @RequestBody NfcTagLimitsRequest body) {
         return nfc.updateLimits(id, body);
+    }
+
+    @Operation(summary = "Decide what a card does (same choices as the venue owner)")
+    @PatchMapping("/tags/{id}/assign")
+    public NfcTagResponse assign(@CurrentUser AppUserPrincipal me,
+                                 @PathVariable UUID id,
+                                 @Valid @RequestBody NfcAssignRequest body) {
+        NfcTagResponse updated = nfc.assign(id, body);
+        audit.record(me.getId(), "NFC_ASSIGN", "NFC_TAG", id, updated.kind());
+        return updated;
+    }
+
+    @Operation(summary = "Read any card with the phone to find out which one it is")
+    @PostMapping("/identify")
+    public NfcTagResponse identify(@Valid @RequestBody NfcIdentifyRequest body) {
+        return nfc.identifyAny(body.token());
     }
 
     @Operation(summary = "Latest taps across all venues (abuse monitoring)")

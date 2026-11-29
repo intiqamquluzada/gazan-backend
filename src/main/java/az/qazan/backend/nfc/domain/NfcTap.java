@@ -27,7 +27,7 @@ public class NfcTap extends BaseEntity {
     public enum Result {
         OK, UNKNOWN_TAG, REVOKED, WRONG_UID, REPLAY, COOLDOWN, DAILY_CAP,
         OUT_OF_RANGE, MODE_OFF, DUPLICATE, MISSING_UID, UNASSIGNED,
-        NOT_APPROVED, NO_REWARDS, TOO_OLD
+        NOT_APPROVED, NO_REWARDS, TOO_OLD, NO_LOCATION
     }
 
     @Column(name = "tag_id")

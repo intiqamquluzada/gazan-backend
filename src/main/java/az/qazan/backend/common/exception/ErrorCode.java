@@ -58,6 +58,7 @@ public enum ErrorCode {
     NFC_TAG_UNASSIGNED("error.nfc.tag_unassigned", HttpStatus.BAD_REQUEST),
     NFC_NO_REWARDS("error.nfc.no_rewards", HttpStatus.BAD_REQUEST),
     NFC_MISSING_UID("error.nfc.missing_uid", HttpStatus.BAD_REQUEST),
+    NFC_LOCATION_REQUIRED("error.nfc.location_required", HttpStatus.FORBIDDEN),
 
     // Companies and coins
     COMPANY_NOT_APPROVED("error.company.not_approved", HttpStatus.FORBIDDEN),
