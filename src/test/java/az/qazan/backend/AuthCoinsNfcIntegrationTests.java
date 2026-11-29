@@ -192,7 +192,7 @@ class AuthCoinsNfcIntegrationTests {
 
     private static NfcTapRequest tapRequest(String token, String uid, Integer ageSeconds) {
         return new NfcTapRequest(token, uid, null, null,
-                UUID.randomUUID().toString(), "device", null, null, ageSeconds);
+                UUID.randomUUID().toString(), "device", null, null, ageSeconds, null);
     }
 
     private LoyaltyProgram program(Company company, LoyaltyRewardType type,
@@ -574,6 +574,36 @@ class AuthCoinsNfcIntegrationTests {
         } finally {
             LocaleContextHolder.resetLocaleContext();
         }
+    }
+
+    @Test
+    void backgroundLinkReadNeedsTheCustomerAtTheVenue() {
+        User owner = user(Role.BUSINESS_OWNER);
+        User customer = user(Role.CUSTOMER);
+        Company cafe = company(owner);
+        cafe.setLatitude(40.37218);
+        cafe.setLongitude(49.83846);
+        companies.save(cafe);
+        NfcTagResponse card = nfc.issue(new NfcTagRequest(
+                cafe.getId(), "POINTS", null, null, 100, null, 0, null));
+
+        // No chip serial and no location: refused.
+        assertCode(() -> nfc.tap(customer.getId(), linkTap(card.token(), null, null)),
+                ErrorCode.NFC_LOCATION_REQUIRED);
+        // A link shared to someone across town: refused.
+        assertCode(() -> nfc.tap(customer.getId(), linkTap(card.token(), 40.4093, 49.8671)),
+                ErrorCode.NFC_OUT_OF_RANGE);
+        // At the venue: accepted.
+        NfcTapResponse tap = nfc.tap(customer.getId(), linkTap(card.token(), 40.37230, 49.83850));
+        assertThat(tap.pointsAdded()).isEqualTo(100);
+        // Without source=LINK an empty serial is still refused.
+        assertCode(() -> nfc.tap(user(Role.CUSTOMER).getId(), tapRequest(card.token(), null)),
+                ErrorCode.NFC_MISSING_UID);
+    }
+
+    private static NfcTapRequest linkTap(String token, Double lat, Double lng) {
+        return new NfcTapRequest(token, null, null, null,
+                UUID.randomUUID().toString(), "device", lat, lng, 0, "LINK");
     }
 
     @Test

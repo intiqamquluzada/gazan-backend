@@ -10,6 +10,10 @@ import jakarta.validation.constraints.Size;
  * serial, {@code counter}/{@code cmac} stay empty for static NTAG 213 tags
  * and carry the SUN payload once DNA tags are rolled out.
  * {@code clientTapId} makes retries (offline queue) idempotent.
+ *
+ * <p>{@code source} is {@code LINK} when the phone read the card's web link
+ * in the background (iPhone lock screen → universal link). Such reads carry
+ * no chip serial, so the venue geofence is enforced instead.
  */
 public record NfcTapRequest(
         @NotBlank @Size(max = 64) String token,
@@ -21,6 +25,10 @@ public record NfcTapRequest(
         Double latitude,
         Double longitude,
         /** Seconds between the physical tap and this request: 0 live, more for queued taps. */
-        @jakarta.validation.constraints.Min(0) Integer ageSeconds
+        @jakarta.validation.constraints.Min(0) Integer ageSeconds,
+        @Size(max = 16) String source
 ) {
+    public boolean viaLink() {
+        return "LINK".equalsIgnoreCase(source);
+    }
 }
