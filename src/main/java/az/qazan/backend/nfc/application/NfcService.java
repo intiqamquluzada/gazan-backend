@@ -86,6 +86,8 @@ public class NfcService {
 
     /** A "spend" tap older than this (offline queue) no longer opens a window. */
     private static final int MAX_SPEND_AGE_SECONDS = 120;
+    /** Radius for background link reads at venues without their own geofence. */
+    private static final int LINK_RADIUS_M = 300;
 
     private final NfcAuditService audit;
     private final NfcTagRepository tags;
@@ -162,12 +164,17 @@ public class NfcService {
 
         // Chip serial: required on every read, learned on the first one and
         // enforced afterwards. A copy of the token on another chip fails.
+        // A background link read (iPhone) has no serial; the geofence below
+        // is mandatory for it instead.
         String uid = req.tagUid() == null ? "" : req.tagUid().trim().toUpperCase();
-        if (uid.isEmpty()) {
+        boolean linkRead = uid.isEmpty() && req.viaLink();
+        if (uid.isEmpty() && !linkRead) {
             throw new TapRejected(ErrorCode.NFC_MISSING_UID, tag, company,
                     NfcTap.Result.MISSING_UID, null, true, null);
         }
-        if (tag.getTagUid() == null || tag.getTagUid().isBlank()) {
+        if (linkRead) {
+            // nothing to learn or compare
+        } else if (tag.getTagUid() == null || tag.getTagUid().isBlank()) {
             tag.setTagUid(uid);
         } else if (!tag.getTagUid().equalsIgnoreCase(uid)) {
             throw new TapRejected(ErrorCode.NFC_UNKNOWN_TAG, tag, company,
@@ -185,6 +192,17 @@ public class NfcService {
 
         // Geofence: the phone should be at the venue.
         Integer distance = distanceMeters(company, req.latitude(), req.longitude());
+        if (linkRead) {
+            if (req.latitude() == null || req.longitude() == null) {
+                throw new TapRejected(ErrorCode.NFC_LOCATION_REQUIRED, tag, company,
+                        NfcTap.Result.NO_LOCATION, null, false, "link read");
+            }
+            int limit = company.getNfcGeofenceM() > 0 ? company.getNfcGeofenceM() : LINK_RADIUS_M;
+            if (distance != null && distance > limit) {
+                throw new TapRejected(ErrorCode.NFC_OUT_OF_RANGE, tag, company,
+                        NfcTap.Result.OUT_OF_RANGE, distance, true, "link read");
+            }
+        }
         boolean suspicious = distance == null; // no location → accept, but flag
         if (distance != null && company.getNfcGeofenceM() > 0
                 && distance > company.getNfcGeofenceM()) {
@@ -457,6 +475,14 @@ public class NfcService {
         if (req.programId() != null && tag.getKind() == NfcTag.Kind.STAMP) {
             tag.setProgram(programOf(tag.getCompany(), req.programId()));
         }
+        return NfcTagResponse.of(tag, false);
+    }
+
+    /** An admin reads any card with their phone to see which one it is. */
+    @Transactional(readOnly = true)
+    public NfcTagResponse identifyAny(String token) {
+        NfcTag tag = tags.findByTokenWithRefs(token.trim())
+                .orElseThrow(() -> new AppException(ErrorCode.NFC_UNKNOWN_TAG));
         return NfcTagResponse.of(tag, false);
     }
 
