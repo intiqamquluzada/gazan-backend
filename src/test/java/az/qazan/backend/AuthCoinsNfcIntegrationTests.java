@@ -601,6 +601,19 @@ class AuthCoinsNfcIntegrationTests {
                 ErrorCode.NFC_MISSING_UID);
     }
 
+    @Test
+    void adminCanSetUpAnyVenuesCardAndFindItByScanning() {
+        User owner = user(Role.BUSINESS_OWNER);
+        Company cafe = company(owner);
+        NfcTagResponse card = nfc.issue(new NfcTagRequest(
+                cafe.getId(), null, null, "Kassa 1", null, null, 0, null));
+        NfcTagResponse spend = nfc.assign(card.id(), new NfcAssignRequest(
+                "SPEND", null, null, null, "Kassa 1", null, null));
+        assertThat(spend.kind()).isEqualTo("SPEND");
+        assertThat(nfc.identifyAny(card.token()).id()).isEqualTo(card.id());
+        assertCode(() -> nfc.identifyAny("no-such-token"), ErrorCode.NFC_UNKNOWN_TAG);
+    }
+
     private static NfcTapRequest linkTap(String token, Double lat, Double lng) {
         return new NfcTapRequest(token, null, null, null,
                 UUID.randomUUID().toString(), "device", lat, lng, 0, "LINK");

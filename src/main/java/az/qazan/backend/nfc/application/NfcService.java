@@ -478,6 +478,14 @@ public class NfcService {
         return NfcTagResponse.of(tag, false);
     }
 
+    /** An admin reads any card with their phone to see which one it is. */
+    @Transactional(readOnly = true)
+    public NfcTagResponse identifyAny(String token) {
+        NfcTag tag = tags.findByTokenWithRefs(token.trim())
+                .orElseThrow(() -> new AppException(ErrorCode.NFC_UNKNOWN_TAG));
+        return NfcTagResponse.of(tag, false);
+    }
+
     /** The owner reads a card with their phone to see which of theirs it is. */
     @Transactional
     public NfcTagResponse identify(UUID ownerId, String token, String tagUid) {
