@@ -188,7 +188,6 @@ public class NfcService {
                     NfcTap.Result.REPLAY, null, true, null);
         }
 
-        requireTarget(tag, company);
 
         // Geofence: the phone should be at the venue.
         Integer distance = distanceMeters(company, req.latitude(), req.longitude());
@@ -210,67 +209,14 @@ public class NfcService {
                     NfcTap.Result.OUT_OF_RANGE, distance, true, null);
         }
 
-        if (tag.getKind() == NfcTag.Kind.SPEND
-                && req.ageSeconds() != null && req.ageSeconds() > MAX_SPEND_AGE_SECONDS) {
+        // One card per venue: every tap opens the customer's window on the
+        // till; the cashier adds stamps / coins and hands over gifts there.
+        if (req.ageSeconds() != null && req.ageSeconds() > MAX_SPEND_AGE_SECONDS) {
             throw new TapRejected(ErrorCode.NFC_TAP_TOO_OLD, tag, company,
                     NfcTap.Result.TOO_OLD, distance, false,
                     "queued " + req.ageSeconds() + "s");
         }
-        if (tag.getKind() == NfcTag.Kind.SPEND) {
-            return openSpendSession(userId, req, tag, company, counter, distance, suspicious);
-        }
-
-        enforceLimits(userId, tag, company, req, distance);
-
-        // ── accepted ──
-        if (counter > 0) {
-            tag.setLastCounter(counter);
-        }
-        int pointsAdded = 0;
-        int stampsAdded = 0;
-        Integer stampsNow = null;
-        Integer stampsRequired = null;
-        String programTitle = null;
-        boolean rewardUnlocked = false;
-        String unlockedRewardTitle = null;
-
-        switch (tag.getKind()) {
-            case STAMP -> {
-                LoyaltyProgram program = tag.getProgram();
-                LoyaltyCard card = cards.joinProgram(userId, program.getId());
-                int before = card.getRewardsAvailable();
-                card = cards.addStamp(card.getId(), tag.getStampsValue(), "NFC");
-                stampsAdded = tag.getStampsValue();
-                stampsNow = card.getStamps();
-                stampsRequired = card.getStampsRequired();
-                rewardUnlocked = card.getRewardsAvailable() > before;
-                programTitle = program.getTitle();
-                if (rewardUnlocked) {
-                    unlockedRewardTitle = rewardTitles.forProgram(program);
-                }
-            }
-            case POINTS -> {
-                coins.grant(userId, company.getId(), tag.getPointsValue(), "NFC");
-                pointsAdded = tag.getPointsValue();
-            }
-            default -> throw new IllegalStateException("Unhandled card kind");
-        }
-
-        accept(tag, userId, company, req, pointsAdded, stampsAdded, distance, suspicious);
-
-        return new NfcTapResponse(
-                tag.getKind().name(),
-                company.getId(),
-                company.getName(),
-                programTitle,
-                stampsAdded,
-                stampsNow,
-                stampsRequired,
-                pointsAdded,
-                coins.balanceAt(userId, company.getId()),
-                rewardUnlocked,
-                null,
-                unlockedRewardTitle);
+        return openSpendSession(userId, req, tag, company, counter, distance, suspicious);
     }
 
     /** An unassigned card, or one whose campaign is closed, does nothing. */
@@ -324,10 +270,6 @@ public class NfcService {
     private NfcTapResponse openSpendSession(UUID userId, NfcTapRequest req, NfcTag tag,
                                             Company company, long counter,
                                             Integer distance, boolean suspicious) {
-        if (!spendSessions.hasUsableRewards(userId, company.getId())) {
-            throw new TapRejected(ErrorCode.NFC_NO_REWARDS, tag, company,
-                    NfcTap.Result.NO_REWARDS, distance, false, null);
-        }
         if (counter > 0) {
             tag.setLastCounter(counter);
         }
@@ -343,7 +285,7 @@ public class NfcService {
     /** Re-answer an already processed tap without crediting again. */
     private NfcTapResponse replay(NfcTap prior, NfcTag tag) {
         Company company = tag.getCompany();
-        boolean spend = tag.getKind() == NfcTag.Kind.SPEND;
+        boolean spend = true; // every card opens the till window
         return new NfcTapResponse(
                 tag.getKind().name(),
                 company.getId(),

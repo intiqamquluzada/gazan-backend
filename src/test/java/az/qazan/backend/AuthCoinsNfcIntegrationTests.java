@@ -453,51 +453,68 @@ class AuthCoinsNfcIntegrationTests {
     }
 
     @Test
-    void pointsCardThenPurchaseThenSpendCardReachesTheCashier() {
+    void anyCardOpensTheTillWhereTheCashierDoesEverything() {
         User owner = user(Role.BUSINESS_OWNER);
         User customer = user(Role.CUSTOMER);
         Company cafe = company(owner);
-        CoinReward gift = reward(cafe, 100);
+        CoinReward tea = reward(cafe, 100);
+        LoyaltyProgram coffee = program(cafe, LoyaltyRewardType.FREE_ITEM, null, "coffee", 3);
 
-        NfcTagResponse pointsCard = nfc.issue(new NfcTagRequest(
-                cafe.getId(), null, null, "points", null, null, 0, null));
-        // Nothing happens until the owner assigns it.
-        assertCode(() -> nfc.tap(customer.getId(), tapRequest(pointsCard.token(), "AA01")),
-                ErrorCode.NFC_TAG_UNASSIGNED);
-        assertCode(() -> nfc.tap(customer.getId(), tapRequest(pointsCard.token(), null)),
+        // A fresh, never set-up card works: there is only one kind of card now.
+        NfcTagResponse card = nfc.issue(new NfcTagRequest(
+                cafe.getId(), null, null, "Kassa 1", null, null, 0, null));
+        assertCode(() -> nfc.tap(customer.getId(), tapRequest(card.token(), null)),
                 ErrorCode.NFC_MISSING_UID);
-        // A removed card kind is refused.
-        assertCode(() -> nfc.assign(pointsCard.id(), new NfcAssignRequest(
-                "GIFT", null, null, null, null, null, null)), ErrorCode.BAD_REQUEST);
-        nfc.assign(pointsCard.id(), new NfcAssignRequest(
-                "POINTS", null, 100, null, null, null, null));
-
-        NfcTapResponse earned = nfc.tap(customer.getId(), tapRequest(pointsCard.token(), "AA01"));
-        assertThat(earned.kind()).isEqualTo("POINTS");
-        assertThat(earned.pointsAdded()).isEqualTo(100);
-        assertCode(() -> nfc.tap(customer.getId(), tapRequest(pointsCard.token(), "BB02")),
-                ErrorCode.NFC_UNKNOWN_TAG);
-        rewards.purchase(customer.getId(), gift.getId());
-
-        NfcTagResponse spendCard = nfc.issue(new NfcTagRequest(
-                cafe.getId(), "SPEND", null, "till", null, null, null, null));
-        NfcTapResponse opened = nfc.tap(customer.getId(), tapRequest(spendCard.token(), "CC03"));
+        NfcTapResponse opened = nfc.tap(customer.getId(), tapRequest(card.token(), "AA01"));
         assertThat(opened.spendSessionId()).isNotNull();
+        assertThat(opened.pointsAdded()).isZero();
+        // Same card on another chip: refused.
+        assertCode(() -> nfc.tap(customer.getId(), tapRequest(card.token(), "BB02")),
+                ErrorCode.NFC_UNKNOWN_TAG);
 
+        UUID window = opened.spendSessionId();
         List<SpendSessionResponse> screen = spendSessions.open(owner.getId());
         assertThat(screen).hasSize(1);
-        SpendSessionResponse.Reward item = screen.get(0).rewards().get(0);
+        assertThat(screen.get(0).programs()).extracting(SpendSessionResponse.Program::id)
+                .containsExactly(coffee.getId());
+        assertThat(screen.get(0).catalog()).extracting(SpendSessionResponse.CatalogItem::title)
+                .containsExactly("Free coffee");
 
-        SpendSessionResponse after = spendSessions.use(
-                owner.getId(), opened.spendSessionId(), item.kind(), item.id());
-        assertThat(after.rewards()).isEmpty();
-        assertThat(spendSessions.forCustomer(customer.getId(), opened.spendSessionId())
-                .usedTitles()).containsExactly("Free coffee");
+        // Stamps: three fill the card and unlock its gift.
+        SpendSessionResponse s1 = spendSessions.stamp(owner.getId(), window, coffee.getId(), 3);
+        assertThat(s1.programs().get(0).rewardsAvailable()).isEqualTo(1);
+        // Coins, then a catalog item for coins (bought and handed over at once).
+        SpendSessionResponse s2 = spendSessions.addCoins(owner.getId(), window, 150);
+        assertThat(s2.coinBalance()).isEqualTo(150);
+        SpendSessionResponse s3 = spendSessions.buyAndUse(owner.getId(), window, tea.getId());
+        assertThat(s3.coinBalance()).isEqualTo(50);
+        // Not enough coins for a second one.
+        assertCode(() -> spendSessions.buyAndUse(owner.getId(), window, tea.getId()),
+                ErrorCode.COIN_INSUFFICIENT);
+        // The stamp gift is handed over.
+        SpendSessionResponse.Reward gift = s3.rewards().get(0);
+        SpendSessionResponse s4 = spendSessions.use(owner.getId(), window, gift.kind(), gift.id());
+        assertThat(s4.rewards()).isEmpty();
+        assertThat(s4.events()).extracting(SpendSessionResponse.Event::kind)
+                .containsExactly("STAMP", "COINS", "BUY", "USE");
 
-        // No rewards left, so the card has nothing to open.
-        spendSessions.close(owner.getId(), opened.spendSessionId());
-        assertCode(() -> nfc.tap(customer.getId(), tapRequest(spendCard.token(), "CC03")),
-                ErrorCode.NFC_NO_REWARDS);
+        // The customer's phone shows the same visit.
+        var mine = spendSessions.forCustomer(customer.getId(), window);
+        assertThat(mine.events()).hasSize(4);
+        assertThat(mine.coinBalance()).isEqualTo(50);
+
+        // Staff of another venue cannot touch this window.
+        User stranger = user(Role.BUSINESS_OWNER);
+        company(stranger);
+        assertThatThrownBy(() -> spendSessions.addCoins(stranger.getId(), window, 10))
+                .isInstanceOf(RuntimeException.class);
+
+        // After closing, actions are refused; a new tap opens a new window.
+        spendSessions.close(owner.getId(), window);
+        assertCode(() -> spendSessions.addCoins(owner.getId(), window, 10),
+                ErrorCode.SPEND_SESSION_EXPIRED);
+        NfcTapResponse again = nfc.tap(customer.getId(), tapRequest(card.token(), "AA01"));
+        assertThat(again.spendSessionId()).isNotEqualTo(window);
     }
 
     @Test
@@ -556,16 +573,12 @@ class AuthCoinsNfcIntegrationTests {
                     program(cafe, LoyaltyRewardType.FIXED_DISCOUNT, "5", null, 5),
                     Locale.of("az"))).isEqualTo("5 ₼ endirim");
 
-            // A completed stamp card names its gift in the tap response and in
-            // the cashier's pending list, with the machine-readable type.
+            // A completed stamp card names its gift in the cashier's pending
+            // list, with the machine-readable type.
             User customer = user(Role.CUSTOMER);
             LoyaltyProgram percent = program(cafe,
                     LoyaltyRewardType.PERCENTAGE_DISCOUNT, "10", "coffee", 1);
-            NfcTagResponse card = nfc.issue(new NfcTagRequest(
-                    cafe.getId(), "STAMP", percent.getId(), null, null, 1, 0, null));
-            NfcTapResponse tap = nfc.tap(customer.getId(), tapRequest(card.token(), "AB01"));
-            assertThat(tap.rewardUnlocked()).isTrue();
-            assertThat(tap.unlockedRewardTitle()).isEqualTo("10% off coffee");
+            loyaltyCards.scan(owner.getId(), customer.getId(), percent.getId(), 1, "test");
             var pending = rewards.pendingAtMyCompany(owner.getId());
             assertThat(pending).hasSize(1);
             assertThat(pending.get(0).title()).isEqualTo("10% off coffee");
@@ -595,7 +608,7 @@ class AuthCoinsNfcIntegrationTests {
                 ErrorCode.NFC_OUT_OF_RANGE);
         // At the venue: accepted.
         NfcTapResponse tap = nfc.tap(customer.getId(), linkTap(card.token(), 40.37230, 49.83850));
-        assertThat(tap.pointsAdded()).isEqualTo(100);
+        assertThat(tap.spendSessionId()).isNotNull();
         // Without source=LINK an empty serial is still refused.
         assertCode(() -> nfc.tap(user(Role.CUSTOMER).getId(), tapRequest(card.token(), null)),
                 ErrorCode.NFC_MISSING_UID);
@@ -632,8 +645,8 @@ class AuthCoinsNfcIntegrationTests {
                 cafeA.getId(), "POINTS", null, null, 100, null, 0, null));
         NfcTapResponse tap = nfc.tap(customer.getId(), tapRequest(card.token(), "AC01"));
 
-        assertThat(tap.pointsAdded()).isEqualTo(100);
-        assertThat(tap.pointsBalance()).isEqualTo(100);
+        // The 500 coins of the other venue do not show here.
+        assertThat(tap.pointsBalance()).isZero();
     }
 
     @Test

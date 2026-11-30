@@ -9,6 +9,8 @@ public record CustomerSpendSessionResponse(
         String status,
         String companyName,
         List<SpendSessionResponse.Reward> rewards,
-        List<String> usedTitles
+        List<String> usedTitles,
+        List<SpendSessionResponse.Event> events,
+        long coinBalance
 ) {
 }

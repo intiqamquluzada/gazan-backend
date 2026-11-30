@@ -1,5 +1,6 @@
 package az.qazan.backend.rewards.api;
 
+import az.qazan.backend.rewards.api.dto.TillActionRequests;
 import az.qazan.backend.common.security.AppUserPrincipal;
 import az.qazan.backend.common.security.CurrentUser;
 import az.qazan.backend.rewards.api.dto.SpendSessionResponse;
@@ -45,6 +46,30 @@ public class BusinessSpendSessionController {
                                     @PathVariable UUID id,
                                     @Valid @RequestBody SpendUseRequest body) {
         return sessions.use(me.getId(), id, body.kind(), body.id());
+    }
+
+    @Operation(summary = "Stamp a campaign for the customer in this window")
+    @PostMapping("/{id}/stamps")
+    public SpendSessionResponse stamp(@CurrentUser AppUserPrincipal me,
+                                      @PathVariable UUID id,
+                                      @Valid @RequestBody TillActionRequests.Stamp body) {
+        return sessions.stamp(me.getId(), id, body.programId(), body.count());
+    }
+
+    @Operation(summary = "Add coins for the customer in this window")
+    @PostMapping("/{id}/coins")
+    public SpendSessionResponse coins(@CurrentUser AppUserPrincipal me,
+                                      @PathVariable UUID id,
+                                      @Valid @RequestBody TillActionRequests.Coins body) {
+        return sessions.addCoins(me.getId(), id, body.amount());
+    }
+
+    @Operation(summary = "Customer takes a catalog item for coins (bought and handed over)")
+    @PostMapping("/{id}/buy")
+    public SpendSessionResponse buy(@CurrentUser AppUserPrincipal me,
+                                    @PathVariable UUID id,
+                                    @Valid @RequestBody TillActionRequests.Buy body) {
+        return sessions.buyAndUse(me.getId(), id, body.coinRewardId());
     }
 
     @Operation(summary = "Close this window")

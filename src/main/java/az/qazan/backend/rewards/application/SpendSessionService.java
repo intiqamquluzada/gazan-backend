@@ -1,5 +1,8 @@
 package az.qazan.backend.rewards.application;
 
+import az.qazan.backend.coins.application.CoinService;
+import az.qazan.backend.coins.domain.CoinReward;
+import az.qazan.backend.coins.domain.CoinRewardRepository;
 import az.qazan.backend.coins.domain.CoinTransactionRepository;
 import az.qazan.backend.common.exception.AppException;
 import az.qazan.backend.common.exception.ErrorCode;
@@ -7,16 +10,22 @@ import az.qazan.backend.common.exception.NotFoundException;
 import az.qazan.backend.companies.application.BusinessAccess;
 import az.qazan.backend.companies.domain.Company;
 import az.qazan.backend.companies.domain.CompanyRepository;
+import az.qazan.backend.loyalty.application.LoyaltyCardService;
 import az.qazan.backend.loyalty.domain.LoyaltyCard;
+import az.qazan.backend.loyalty.domain.LoyaltyProgram;
+import az.qazan.backend.loyalty.domain.LoyaltyProgramRepository;
 import az.qazan.backend.loyalty.domain.LoyaltyCardRepository;
 import az.qazan.backend.common.i18n.MessageService;
 import az.qazan.backend.push.application.PushService;
 import az.qazan.backend.rewards.api.dto.CustomerSpendSessionResponse;
+import az.qazan.backend.rewards.api.dto.RewardClaimResponse;
 import az.qazan.backend.rewards.api.dto.SpendSessionResponse;
 import az.qazan.backend.rewards.domain.RewardClaim;
 import az.qazan.backend.rewards.domain.RewardClaimRepository;
 import az.qazan.backend.rewards.domain.RewardClaimStatus;
 import az.qazan.backend.rewards.domain.SpendSession;
+import az.qazan.backend.rewards.domain.SpendSessionEvent;
+import az.qazan.backend.rewards.domain.SpendSessionEventRepository;
 import az.qazan.backend.rewards.domain.SpendSessionRepository;
 import az.qazan.backend.rewards.domain.SpendSessionStatus;
 import az.qazan.backend.user.domain.User;
@@ -30,7 +39,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -49,6 +60,12 @@ public class SpendSessionService {
     private final RewardService rewards;
     private final PushService push;
     private final MessageService messages;
+    private final SpendSessionEventRepository events;
+    private final LoyaltyCardService loyaltyCards;
+    private final LoyaltyProgramRepository programs;
+    private final CoinService coins;
+    private final CoinRewardRepository catalog;
+    private final RewardTitles titles;
 
     // ─────────────────────── opened by the tap ───────────────────────
 
@@ -137,9 +154,63 @@ public class SpendSessionService {
     @Transactional
     public SpendSessionResponse use(UUID callerId, UUID sessionId, String kind, UUID rewardId) {
         SpendSession session = liveSessionForStaff(callerId, sessionId);
-        rewards.use(callerId, kind, rewardId, session.getUserId(), session.getCompanyId());
-        session.setHandledBy(callerId);
+        RewardClaimResponse used = rewards.use(
+                callerId, kind, rewardId, session.getUserId(), session.getCompanyId());
+        log(session, callerId, SpendSessionEvent.USE, used.title(), 1);
         return toResponse(session);
+    }
+
+    /** Stamp one of the venue's campaigns for the customer in the window. */
+    @Transactional
+    public SpendSessionResponse stamp(UUID callerId, UUID sessionId, UUID programId, int count) {
+        SpendSession session = liveSessionForStaff(callerId, sessionId);
+        LoyaltyProgram program = programs.findById(programId)
+                .filter(p -> p.getCompany().getId().equals(session.getCompanyId()))
+                .orElseThrow(() -> NotFoundException.of(ErrorCode.NOT_FOUND));
+        if (!program.isOpen()) {
+            throw new AppException(ErrorCode.PROGRAM_CLOSED);
+        }
+        loyaltyCards.scan(callerId, session.getUserId(), programId, count, "Kassa");
+        log(session, callerId, SpendSessionEvent.STAMP, program.getTitle(), count);
+        return toResponse(session);
+    }
+
+    /** Add coins at this venue for the customer in the window. */
+    @Transactional
+    public SpendSessionResponse addCoins(UUID callerId, UUID sessionId, int amount) {
+        SpendSession session = liveSessionForStaff(callerId, sessionId);
+        coins.grantByStaff(callerId, session.getUserId(), session.getCompanyId(), amount, "Kassa");
+        log(session, callerId, SpendSessionEvent.COINS, null, amount);
+        return toResponse(session);
+    }
+
+    /** The customer takes a catalog item for coins: bought and handed over at once. */
+    @Transactional
+    public SpendSessionResponse buyAndUse(UUID callerId, UUID sessionId, UUID coinRewardId) {
+        SpendSession session = liveSessionForStaff(callerId, sessionId);
+        CoinReward item = catalog.findById(coinRewardId)
+                .filter(r -> r.getCompany().getId().equals(session.getCompanyId()))
+                .orElseThrow(() -> NotFoundException.of(ErrorCode.NOT_FOUND));
+        RewardClaimResponse bought = rewards.purchase(session.getUserId(), item.getId());
+        rewards.use(callerId, "COIN", bought.id(), session.getUserId(), session.getCompanyId());
+        log(session, callerId, SpendSessionEvent.BUY, item.getTitle(), item.getCoinCost());
+        return toResponse(session);
+    }
+
+    private void log(SpendSession session, UUID staffId, String kind, String title, int amount) {
+        session.setHandledBy(staffId);
+        // Each action keeps the window open a little longer.
+        Instant later = Instant.now().plus(LIFETIME);
+        if (session.getExpiresAt().isBefore(later)) {
+            session.setExpiresAt(later);
+        }
+        events.save(SpendSessionEvent.builder()
+                .sessionId(session.getId())
+                .kind(kind)
+                .title(title)
+                .amount(amount)
+                .staffId(staffId)
+                .build());
     }
 
     @Transactional
@@ -185,7 +256,9 @@ public class SpendSessionService {
                 : session.getStatus().name();
         return new CustomerSpendSessionResponse(
                 session.getId(), status, company.getName(),
-                usableRewards(userId, company.getId()), used);
+                usableRewards(userId, company.getId()), used,
+                eventsOf(session.getId()),
+                ledger.balanceOfAtCompany(userId, company.getId()));
     }
 
     // ─────────────────────── helpers ───────────────────────
@@ -211,7 +284,43 @@ public class SpendSessionService {
                 s.getExpiresAt(),
                 ledger.balanceOfAtCompany(s.getUserId(), s.getCompanyId()),
                 cardRows,
-                usableRewards(s.getUserId(), s.getCompanyId()));
+                usableRewards(s.getUserId(), s.getCompanyId()),
+                programsFor(s.getUserId(), s.getCompanyId()),
+                catalog.findAllByCompanyIdAndActiveTrueOrderByCoinCostAsc(s.getCompanyId())
+                        .stream()
+                        .map(r -> new SpendSessionResponse.CatalogItem(
+                                r.getId(), r.getTitle(), r.getCoinCost()))
+                        .toList(),
+                eventsOf(s.getId()));
+    }
+
+    /** Every open stamp campaign of the venue, with the customer's progress. */
+    private List<SpendSessionResponse.Program> programsFor(UUID userId, UUID companyId) {
+        Map<UUID, LoyaltyCard> byProgram = new HashMap<>();
+        for (LoyaltyCard c : cards.findAllByUserIdAndCompanyIdOrderByLastActivityAtDesc(
+                userId, companyId)) {
+            byProgram.put(c.getProgram().getId(), c);
+        }
+        return programs.findAllByCompanyIdAndActiveTrue(companyId).stream()
+                .filter(LoyaltyProgram::isOpen)
+                .map(p -> {
+                    LoyaltyCard c = byProgram.get(p.getId());
+                    return new SpendSessionResponse.Program(
+                            p.getId(), p.getTitle(),
+                            c == null ? 0 : c.getStamps(),
+                            c == null ? p.getStampsRequired() : c.getStampsRequired(),
+                            c == null ? 0 : c.getRewardsAvailable(),
+                            titles.forProgram(p));
+                })
+                .toList();
+    }
+
+    private List<SpendSessionResponse.Event> eventsOf(UUID sessionId) {
+        return events.findAllBySessionIdOrderByCreatedAtAsc(sessionId).stream()
+                .map(e -> new SpendSessionResponse.Event(
+                        e.getKind(), Objects.toString(e.getTitle(), ""),
+                        e.getAmount(), e.getCreatedAt()))
+                .toList();
     }
 
     private List<SpendSessionResponse.Reward> usableRewards(UUID userId, UUID companyId) {
